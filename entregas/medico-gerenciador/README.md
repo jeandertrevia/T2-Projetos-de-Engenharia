@@ -134,6 +134,7 @@ dbt build      # modelos + testes (já roda dentro do Job)
 
 - **Fontes:** formulário preenchido no Databricks App e carga histórica **sintética** gerada por [`dados/gerar_formularios.py`](dados/gerar_formularios.py): 60 internações, 5 hospitais e 6 profissionais fictícios, de junho a setembro de 2026. Não há nenhum dado real de paciente ou de empresa.
 - **Camadas:** JSON original preservado no Volume `ingestao` → `bronze.formularios` → `qualidade.*` → `prata.*` → `ouro.*` (catalog `pipeline_tcc`).
+- **Perguntas respondidas pela camada gold:** as 5 listadas em [Problema de negócio](#problema-de-negócio): concordância decisão × critérios, efetivação das transições, comportamento por hospital/profissional, economia estimada e adoção.
 - **Dicionário de dados:** [docs/dicionario_de_dados.md](docs/dicionario_de_dados.md).
 
 ### Resultados sobre a carga histórica (217 avaliações)
