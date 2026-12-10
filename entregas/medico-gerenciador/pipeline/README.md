@@ -2,8 +2,8 @@
 
 Pipeline de dados do TCC (reprodução independente do fluxo "Médico
 Gerenciador", sem dado real de empresa). Um profissional preenche um
-formulário de avaliação clínica (ver `formulario-avaliacao-transicao-spec.pdf`
-na raiz do projeto); o preenchimento vira JSON bruto, é ingerido em Bronze via
+formulário de avaliação clínica (ver
+[`docs/formulario-avaliacao-transicao-spec.pdf`](../docs/formulario-avaliacao-transicao-spec.pdf)); o preenchimento vira JSON bruto, é ingerido em Bronze via
 Auto Loader, transformado em camadas via dbt (Prata/Ouro), tudo orquestrado
 por um Job do Databricks definido como Databricks Asset Bundle (DAB) e
 publicado via GitHub Actions.
@@ -14,13 +14,21 @@ publicado via GitHub Actions.
 Volume pipeline_tcc.ingestao.formularios_json   (JSON bruto)
         |  Auto Loader (src/ingest_bronze.py)
 pipeline_tcc.bronze.formularios                 (Delta, sem tratamento)
-        |  dbt staging + intermediate
-pipeline_tcc.prata.avaliacoes / .internacoes     (Delta, enriquecido)
+        |  dbt staging + qualidade (validacao, quarentena, relatorio)
+pipeline_tcc.qualidade.*                         (so registros validos seguem)
+        |  dbt intermediate
+pipeline_tcc.prata.prata_avaliacoes / .prata_internacoes  (Delta, enriquecido)
         |  dbt marts
 pipeline_tcc.ouro.mart_transicoes
 pipeline_tcc.ouro.mart_operacional_hospital
 pipeline_tcc.ouro.mart_operacional_profissional
+pipeline_tcc.ouro.mart_economia_estimada / .mart_economia_hospital
+pipeline_tcc.ouro.mart_adocao_produto
 ```
+
+Diagrama completo, regras de qualidade e decisoes em
+[`../docs/arquitetura.md`](../docs/arquitetura.md); dicionario de dados em
+[`../docs/dicionario_de_dados.md`](../docs/dicionario_de_dados.md).
 
 O indicador central (`mart_transicoes`) compara a decisão real do
 profissional (`direcao_transicao`) com uma direção calculada de forma
@@ -40,15 +48,16 @@ dbt/
   dbt_project.yml
   models/
     staging/               # stg_formularios: tipagem + flatten dos criterios
+    qualidade/              # 9 regras, quarentena e relatorio de qualidade
     intermediate/           # regra do indicador + sequencia (LEAD por internacao)
     prata/                  # avaliacoes (grao=avaliacao) e internacoes (rollup)
-    ouro/                   # os 3 marts finais
+    ouro/                   # os 6 marts finais
 ```
 
 ## Dashboard
 
 `resources/dashboards.yml` publica um dashboard AI/BI (Lakeview) direto no
-Databricks, consumindo as 3 marts Ouro:
+Databricks, consumindo as marts Ouro e as tabelas de qualidade (3 paginas):
 
 - KPIs: total de avaliações, % de concordância (indicador calculado vs.
   decisão real do profissional), pontuação de segurança média, % de

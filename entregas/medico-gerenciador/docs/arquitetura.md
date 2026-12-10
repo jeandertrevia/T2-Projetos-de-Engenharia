@@ -1,60 +1,107 @@
 # Arquitetura
 
-## Diagrama — fluxo ponta a ponta
+Fluxo ponta a ponta: o formulário clínico (app Streamlit) grava um JSON por
+avaliação num Volume do Unity Catalog. A chegada do arquivo dispara um Job do
+Databricks, que ingere o JSON em Delta (bronze), valida, coloca em quarentena
+o que for inválido e transforma o restante com dbt até a camada ouro, lida
+pelo dashboard AI/BI.
+
+## Diagrama
 
 ```mermaid
 flowchart LR
-    subgraph Captura
-        A[Formulario Streamlit<br/>apps/formulario_transicao] -->|grava JSON| B[(Volume ingestao<br/>pipeline_tcc.ingestao.formularios_json)]
+    subgraph Captura["1. Ingestão (fonte)"]
+        A[Formulário Streamlit<br/>Databricks App<br/>apps/formulario_transicao] -->|grava 1 JSON por avaliação| B[(Volume<br/>pipeline_tcc.ingestao.formularios_json)]
+        G0[dados/gerar_formularios.py<br/>carga histórica sintética] -->|217 JSON| B
     end
 
-    B -->|file arrival trigger| C[Job Databricks<br/>pipeline_tcc_medallion]
+    B -->|file arrival trigger| C{{"4. Orquestração<br/>Job pipeline_tcc_medallion"}}
 
-    subgraph "Job: task 1 - ingestao"
-        C --> D[Auto Loader<br/>src/ingest_bronze.py]
-        D -->|Delta, incremental| E[(bronze.formularios)]
+    subgraph T1["Task 1 — ingest_bronze"]
+        C --> D[Auto Loader<br/>pipeline/src/ingest_bronze.py]
+        D -->|Delta incremental,<br/>checkpoint| E[(bronze.formularios)]
     end
 
-    subgraph "Job: task 2 - dbt"
+    subgraph T2["Task 2 — dbt build"]
         E --> F[stg_formularios<br/>tipagem + achatamento]
-        F --> G[formularios_validados<br/>9 regras de qualidade]
-        G -->|validos| H[intermediate<br/>indicador + sequencia]
-        G -->|invalidos| Q[(quarentena_formularios)]
-        G --> R1[(relatorio_qualidade_resumo)]
-        G --> R2[(relatorio_qualidade_por_regra)]
-        H --> I[prata.prata_avaliacoes<br/>prata.prata_internacoes]
-        I --> J[ouro.mart_transicoes]
-        I --> K[ouro.mart_operacional_hospital]
-        I --> L[ouro.mart_operacional_profissional]
-        I --> M[ouro.mart_economia_estimada<br/>ouro.mart_economia_hospital]
-        I --> N[ouro.mart_adocao_produto]
+        F --> G["5. Qualidade<br/>formularios_validados<br/>9 regras"]
+        G -->|inválidos| Q[(qualidade.quarentena_formularios)]
+        G --> R[(relatorio_qualidade_resumo<br/>relatorio_qualidade_por_regra)]
+        G -->|válidos| H[intermediate<br/>indicador + sequência LEAD]
+        H --> I[(prata.prata_avaliacoes<br/>prata.prata_internacoes)]
+        S[(seed_custo_diario_leito)] --> M
+        I --> J[(ouro.mart_transicoes)]
+        I --> K[(ouro.mart_operacional_hospital<br/>ouro.mart_operacional_profissional)]
+        I --> M[(ouro.mart_economia_estimada<br/>ouro.mart_economia_hospital)]
+        I --> N[(ouro.mart_adocao_produto)]
     end
 
-    J --> O[Dashboard AI/BI<br/>Databricks Lakeview]
+    subgraph Consumo["6. Consumo"]
+        O[Dashboard AI/BI Lakeview<br/>3 páginas]
+    end
+
+    J --> O
     K --> O
-    L --> O
     M --> O
     N --> O
-    R1 --> O
-    R2 --> O
+    R --> O
+    Q --> O
+
+    subgraph Infra["7. Infra e versão"]
+        GH[GitHub + Actions] -->|bundle validate / deploy| DAB[Databricks Asset Bundle<br/>pipeline/databricks.yml]
+    end
+    DAB -.define.-> C
+    DAB -.define.-> O
 ```
 
-## As 7 camadas obrigatórias, mapeadas neste projeto
+## Camadas obrigatórias
 
-| # | Camada | Onde está |
-|---|---|---|
-| 1 | **Ingestão** | `src/ingest_bronze.py` — Auto Loader lê o Volume `pipeline_tcc.ingestao.formularios_json` (fonte externa: formulário via app Streamlit), em modo incremental (`trigger=availableNow`). |
-| 2 | **Armazenamento** | Unity Catalog, catalog `pipeline_tcc`, schemas `ingestao` (bruto, JSON original preservado) → `bronze` (Delta, 1:1 com o bruto) → `prata` → `ouro`. |
-| 3 | **Transformação** | dbt: `models/staging` (tipagem/achatamento) → `models/intermediate` (cálculo do indicador + sequência temporal) → `models/prata` (consolidação) → `models/ouro` (marts finais). |
-| 4 | **Orquestração** | Databricks Job `pipeline_tcc_medallion` (`resources/jobs.yml`), disparado automaticamente por *file arrival trigger* no volume de ingestão; duas tasks em sequência (ingestão → dbt), monitorável via Databricks Jobs UI/API. |
-| 5 | **Qualidade** | `models/qualidade/`: `formularios_validados` (9 regras de validação linha a linha) → registros inválidos vão para `quarentena_formularios` (não seguem no pipeline) → `relatorio_qualidade_resumo` e `relatorio_qualidade_por_regra` (relatório de qualidade). |
-| 6 | **Consumo** | Dashboard AI/BI (Databricks Lakeview), 2 páginas: "Visão Geral" (indicadores clínicos) e "Economia & Produto" (economia estimada + adoção). Lê diretamente as tabelas da camada Ouro. |
-| 7 | **Infraestrutura e versão** | Todo o projeto (dbt, Job, Dashboard) é definido como código num Databricks Asset Bundle (`databricks.yml` + `resources/`), versionado no GitHub, com CI/CD (`.github/workflows/ci.yml`) validando em cada PR e fazendo deploy automático ao mergear na `main`. |
+| Camada | Onde aparece no projeto | Evidência ou decisão |
+| --- | --- | --- |
+| Ingestão | [`pipeline/src/ingest_bronze.py`](../pipeline/src/ingest_bronze.py) | Fonte externa ao pipeline: o formulário preenchido pelo profissional ([`apps/formulario_transicao/`](../apps/formulario_transicao/)) e a carga histórica sintética ([`dados/gerar_formularios.py`](../dados/gerar_formularios.py)). Modo batch incremental: Auto Loader com `trigger(availableNow=True)` e checkpoint, ou seja, reexecutável sem duplicar arquivos já lidos. |
+| Armazenamento | Unity Catalog, catalog `pipeline_tcc` | Schemas `ingestao` (Volume com o **JSON original preservado**, nunca alterado) → `bronze` (Delta 1:1 com o JSON) → `qualidade` → `prata` → `ouro`. Arquitetura medalhão. |
+| Transformação | [`pipeline/dbt/models/`](../pipeline/dbt/models/) | `staging` (tipagem, achatamento do struct de critérios) → `intermediate` (regra do indicador + window function `LEAD` por internação) → `prata` (grão avaliação e grão internação) → `ouro` (6 marts). Enriquecimento com seed de custo diário de leito. |
+| Orquestração | [`pipeline/resources/jobs.yml`](../pipeline/resources/jobs.yml) | Job `pipeline_tcc_medallion` disparado por **file arrival trigger** no Volume (event-driven, sem agendamento manual). Duas tasks com dependência (`ingest_bronze` → `dbt_build`). Monitoramento pela UI/API de Jobs (histórico de execuções, duração, logs por task). |
+| Qualidade | [`pipeline/dbt/models/qualidade/`](../pipeline/dbt/models/qualidade/) | 9 regras linha a linha (tabela abaixo); inválidos vão para `quarentena_formularios` com o motivo e **não seguem** para prata/ouro; relatório resumo + por regra; testes dbt (`unique`, `not_null`, `accepted_values`) rodando a cada `dbt build`. |
+| Consumo | [`pipeline/dashboards/pipeline_tcc_indicadores.lvdash.json`](../pipeline/dashboards/pipeline_tcc_indicadores.lvdash.json) | Dashboard AI/BI com 3 páginas: Visão Geral (indicadores clínicos), Economia & Produto, Qualidade de Dados (KPIs, falhas por regra, quarentena). |
+| Infraestrutura e versão | [`pipeline/databricks.yml`](../pipeline/databricks.yml), [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | Job, tasks e dashboard definidos como código (Databricks Asset Bundle). GitHub Actions valida o bundle em todo PR e faz deploy ao mergear na `main`. Dependências Python fixadas em `pyproject.toml` / `uv.lock`. |
 
-## Decisões técnicas principais
+## Regras de qualidade (camada 5)
 
-- **Databricks + Unity Catalog** como plataforma única (compute, storage, orquestração, BI) — simplifica o ambiente de um projeto de TCC sem infraestrutura própria pra manter.
-- **Auto Loader** (não um `COPY INTO` manual) para a ingestão: garante idempotência (não reprocessa arquivo já lido) via checkpoint, sem precisar de lógica de deduplicação escrita à mão.
-- **dbt** para toda a transformação: modelos versionados, testados (`dbt test`) e documentados como SQL declarativo, em vez de notebooks soltos.
-- **Camada de qualidade como gate, não como validação decorativa**: registros que falham em qualquer uma das 9 regras não avançam para `intermediate`/`prata`/`ouro` — ficam isolados em `quarentena_formularios`, visíveis e auditáveis, sem travar o restante do pipeline nem contaminar os indicadores finais.
-- **Databricks Asset Bundles** para empacotar Job + Dashboard como código, em vez de configurar recursos manualmente pela UI — permite `bundle validate`/`deploy` no CI/CD.
+Implementadas em [`formularios_validados.sql`](../pipeline/dbt/models/qualidade/formularios_validados.sql).
+Cada regra vira uma coluna `chk_*`; `registro_valido` só é `true` se todas passarem.
+
+| # | Regra (`motivos_rejeicao`) | Verificação |
+| ---: | --- | --- |
+| 1 | `id_formulario_invalido` | `id_formulario` não nulo e no formato UUID |
+| 2 | `id_internacao_vazio` | `id_internacao` preenchido |
+| 3 | `id_paciente_vazio` | `id_paciente` preenchido |
+| 4 | `data_avaliacao_invalida` | `data_avaliacao` convertível para timestamp |
+| 5 | `hospital_vazio` | `hospital` preenchido |
+| 6 | `estado_atual_fora_do_dominio` | `estado_atual` ∈ {UTI, Semi-UTI, Enfermaria, Home Care} |
+| 7 | `direcao_transicao_fora_do_dominio` | `direcao_transicao` ∈ {Manter, Desescalonar, Escalonar} |
+| 8 | `pontuacao_seguranca_fora_da_faixa` | `pontuacao_seguranca` entre 0 e 10 |
+| 9 | `criterios_nao_preenchidos` | critérios de estabilidade e de instabilidade aguda preenchidos |
+
+## Tratamento de falhas
+
+- **Registro inválido:** isolado em `qualidade.quarentena_formularios` com o motivo; o restante do lote segue normalmente (a quarentena não trava o pipeline).
+- **Arquivo reprocessado / reexecução:** o checkpoint do Auto Loader garante que cada JSON seja ingerido uma única vez.
+- **Mudança de schema do JSON:** `mergeSchema` + `schemaLocation` do Auto Loader absorvem campos novos sem quebrar a bronze.
+- **Falha de task:** a task `dbt_build` depende de `ingest_bronze`; se a ingestão falha, a transformação não roda com dado parcial. A falha fica visível no histórico do Job.
+- **Falha de contrato nos dados finais:** os testes dbt rodam dentro do `dbt build`; um teste falhando marca a execução como falha no Job.
+- **Mudança de código quebrada:** o CI roda `databricks bundle validate` antes de qualquer merge.
+
+## Decisões e alternativas
+
+| Decisão | Alternativas consideradas | Por que |
+| --- | --- | --- |
+| Databricks (free tier) como plataforma única | Airflow + Postgres + MinIO em Docker | Um só ambiente para storage, compute, orquestração e BI; o grupo não precisou manter infraestrutura própria. |
+| Volume do Unity Catalog como landing | Bucket S3 externo | O file arrival trigger funciona nativamente sobre Volume. S3 externo exigiria External Location com IAM Role e trust policy, e a conta AWS disponível não tinha permissão de IAM. |
+| Ingestão event-driven (file arrival) | Agendamento cron diário | O dado nasce no formulário; processar na chegada aproxima o indicador do tempo real, sem custo de rodar o Job vazio. |
+| Auto Loader | `COPY INTO` / leitura manual | Idempotência por checkpoint e evolução de schema sem código de deduplicação. |
+| dbt para toda a transformação | Notebooks PySpark | SQL declarativo, versionado, com testes e linhagem (`ref`), e não notebooks soltos. |
+| Qualidade como gate dentro do dbt | Great Expectations / Pandera | As regras ficam na mesma ferramenta e no mesmo DAG da transformação, e o resultado vira tabela consultável no dashboard. |
+| Dataset sintético | Dado real de hospital | Dado clínico é sensível (LGPD); o gerador cria internações com evolução plausível, sem nenhum dado real. |
+| Indicador calculado por regra simples (alerta ≥ 1 → Escalonar; pontuação ≥ 6 → Desescalonar; senão Manter) | Modelo de ML | Regra explicável e auditável, adequada para comparar com a decisão humana; ML fica como evolução (ver limitações no README). |
+| Databricks Asset Bundles + GitHub Actions | Configurar Job/Dashboard pela UI | Recursos como código, revisáveis em PR e reimplantáveis. |

@@ -1,13 +1,14 @@
 # Dicionário de dados
 
-Catalog `pipeline_tcc` (Unity Catalog). Todas as tabelas da camada `bronze` em
-diante são Delta, geradas pelo pipeline dbt (`pipeline/dbt/`).
+Catalog `pipeline_tcc` (Unity Catalog). A tabela `bronze.formularios` é Delta,
+gravada pelo Auto Loader (`pipeline/src/ingest_bronze.py`); as demais, da
+camada `qualidade` em diante, são Delta geradas pelo dbt (`pipeline/dbt/`).
+Linhagem completa em [`arquitetura.md`](arquitetura.md).
 
 ## `ingestao.formularios_json` (Volume — bruto)
 
 Arquivos JSON individuais, um por avaliação preenchida no formulário. Ver
-estrutura completa em `formulario-avaliacao-transicao-spec.pdf` (raiz do
-projeto). Grão = 1 arquivo por avaliação.
+estrutura completa em [`formulario-avaliacao-transicao-spec.pdf`](formulario-avaliacao-transicao-spec.pdf). Grão = 1 arquivo por avaliação.
 
 ## `bronze.formularios`
 
@@ -26,6 +27,7 @@ projeto). Grão = 1 arquivo por avaliação.
 | criterios_avaliados | struct | 8 critérios de segurança + 2 de alerta (booleanos) |
 | pontuacao_seguranca | int | 0–10, calculada pelo app no momento do preenchimento |
 | justificativa | string | Texto livre |
+| observacoes | string | Texto livre opcional |
 | data_prevista_transicao | string | Data (se direção ≠ Manter) |
 
 ## `qualidade.formularios_validados`
@@ -35,7 +37,7 @@ Aplica 9 regras de validação sobre `bronze.formularios` (via `stg_formularios`
 | Campo | Tipo | Descrição |
 |---|---|---|
 | (todos os campos de `bronze.formularios`, tipados) | — | — |
-| chk_* (9 colunas) | boolean | Uma por regra de validação (ver `docs/arquitetura.md`) |
+| chk_* (9 colunas) | boolean | Uma por regra de validação (ver [regras de qualidade](arquitetura.md#regras-de-qualidade-camada-5)) |
 | registro_valido | boolean | `true` somente se todas as 9 regras passaram |
 | motivos_rejeicao | string | Lista das regras que falharam, separadas por vírgula |
 
