@@ -7,3 +7,6 @@ __pycache__/
 .env.*
 !.env.example
 .streamlit/secrets.toml
+
+# saida local do gerador de dados sinteticos
+dados/formularios_json/
